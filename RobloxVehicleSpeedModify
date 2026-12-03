@@ -1,0 +1,1578 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local connections = {}
+local isUiLocked = false
+local isRainbowActive = false
+
+local function trackConnection(conn)
+	table.insert(connections, conn)
+	return conn
+end
+
+--------------------------------------------------------------------------------
+-- Helper Functions
+--------------------------------------------------------------------------------
+local function getDarkerColor(color, factor)
+	factor = factor or 0.5
+	local h, s, v = color:ToHSV()
+	return Color3.fromHSV(h, math.clamp(s * 1.2, 0, 1), v * factor)
+end
+
+local function applyGlowOutline(instance, customColor)
+	if instance:IsA("Frame") or instance:IsA("TextButton") or instance:IsA("TextBox") then
+		local baseColor = customColor or instance.BackgroundColor3
+		local stroke = instance:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+		stroke.Name = "NeonGlowStroke"
+		stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		stroke.Color = typeof(baseColor) == "Color3" and getDarkerColor(baseColor, 0.45) or Color3.fromRGB(0, 170, 255)
+		stroke.Thickness = 2.5
+		stroke.Transparency = 0
+		stroke.Parent = instance
+	end
+end
+
+local function makeDraggable(frame, handle)
+	handle = handle or frame
+	local dragging = false
+	local activeDragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	trackConnection(handle.InputBegan:Connect(function(input)
+		if isUiLocked or activeDragInput then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			activeDragInput = input
+			dragStart = input.Position
+			startPos = frame.Position
+
+			trackConnection(input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End and input == activeDragInput then
+					dragging = false
+					activeDragInput = nil
+				end
+			end))
+		end
+	end))
+
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
+		if isUiLocked then
+			dragging = false
+			activeDragInput = nil
+			return
+		end
+		if dragging and input == activeDragInput and dragStart and startPos then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
+		if input == activeDragInput then
+			dragging = false
+			activeDragInput = nil
+		end
+	end))
+end
+
+local function makeResizable(frame, handle, minSize, maxSize)
+	minSize = minSize or Vector2.new(90, 44)
+	maxSize = maxSize or Vector2.new(900, 700)
+
+	local resizing = false
+	local activeResizeInput = nil
+	local resizeStart = nil
+	local startSize = nil
+
+	trackConnection(handle.InputBegan:Connect(function(input)
+		if isUiLocked or activeResizeInput then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			resizing = true
+			activeResizeInput = input
+			resizeStart = input.Position
+			startSize = frame.AbsoluteSize
+
+			trackConnection(input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End and input == activeResizeInput then
+					resizing = false
+					activeResizeInput = nil
+				end
+			end))
+		end
+	end))
+
+	trackConnection(UserInputService.InputChanged:Connect(function(input)
+		if isUiLocked then
+			resizing = false
+			activeResizeInput = nil
+			return
+		end
+		if resizing and input == activeResizeInput and resizeStart and startSize then
+			local delta = input.Position - resizeStart
+			local newWidth = math.clamp(startSize.X + delta.X, minSize.X, maxSize.X)
+			local newHeight = math.clamp(startSize.Y + delta.Y, minSize.Y, maxSize.Y)
+			frame.Size = UDim2.new(0, newWidth, 0, newHeight)
+		end
+	end))
+
+	trackConnection(UserInputService.InputEnded:Connect(function(input)
+		if input == activeResizeInput then
+			resizing = false
+			activeResizeInput = nil
+		end
+	end))
+end
+
+--------------------------------------------------------------------------------
+-- 1. High-Tech Glassmorphic Speedometer HUD + Text-Free Max MPH Bar
+--------------------------------------------------------------------------------
+local mphGui = Instance.new("ScreenGui")
+mphGui.Name = "MPHSpeedometerGui"
+mphGui.ResetOnSpawn = false
+mphGui.DisplayOrder = 999
+mphGui.Parent = playerGui
+
+local mphFrame = Instance.new("Frame")
+mphFrame.Name = "MPHFrame"
+mphFrame.Size = UDim2.new(0, 210, 0, 82)
+mphFrame.Position = UDim2.new(0.5, -105, 0.04, 0)
+mphFrame.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
+mphFrame.BackgroundTransparency = 0.1
+mphFrame.BorderSizePixel = 0
+mphFrame.Active = true
+mphFrame.Parent = mphGui
+
+local mphCorner = Instance.new("UICorner")
+mphCorner.CornerRadius = UDim.new(0, 16)
+mphCorner.Parent = mphFrame
+
+local mphStroke = Instance.new("UIStroke")
+mphStroke.Name = "MainMPHStroke"
+mphStroke.Color = Color3.fromRGB(0, 170, 255)
+mphStroke.Thickness = 2.5
+mphStroke.Parent = mphFrame
+
+local trackFrame = Instance.new("Frame")
+trackFrame.Name = "SpeedTrack"
+trackFrame.Size = UDim2.new(0.9, 0, 0, 5)
+trackFrame.Position = UDim2.new(0.05, 0, 0.74, 0)
+trackFrame.BackgroundColor3 = Color3.fromRGB(30, 35, 45)
+trackFrame.BorderSizePixel = 0
+trackFrame.Parent = mphFrame
+
+local trackCorner = Instance.new("UICorner")
+trackCorner.CornerRadius = UDim.new(1, 0)
+trackCorner.Parent = trackFrame
+
+local fillFrame = Instance.new("Frame")
+fillFrame.Name = "SpeedFill"
+fillFrame.Size = UDim2.new(0, 0, 1, 0)
+fillFrame.BackgroundColor3 = Color3.fromRGB(0, 255, 200)
+fillFrame.BorderSizePixel = 0
+fillFrame.Parent = trackFrame
+
+local fillCorner = Instance.new("UICorner")
+fillCorner.CornerRadius = UDim.new(1, 0)
+fillCorner.Parent = fillFrame
+
+-- Text-free bar showing % progress toward Max MPH in distinct Amber/Gold
+local maxPercentTrack = Instance.new("Frame")
+maxPercentTrack.Name = "MaxMphPercentTrack"
+maxPercentTrack.Size = UDim2.new(0.9, 0, 0, 5)
+maxPercentTrack.Position = UDim2.new(0.05, 0, 0.85, 0)
+maxPercentTrack.BackgroundColor3 = Color3.fromRGB(45, 32, 12)
+maxPercentTrack.BorderSizePixel = 0
+maxPercentTrack.Parent = mphFrame
+
+local maxPercentCorner = Instance.new("UICorner")
+maxPercentCorner.CornerRadius = UDim.new(1, 0)
+maxPercentCorner.Parent = maxPercentTrack
+
+local maxPercentFill = Instance.new("Frame")
+maxPercentFill.Name = "MaxMphPercentFill"
+maxPercentFill.Size = UDim2.new(0, 0, 1, 0)
+maxPercentFill.BackgroundColor3 = Color3.fromRGB(255, 180, 0)
+maxPercentFill.BorderSizePixel = 0
+maxPercentFill.Parent = maxPercentTrack
+
+local maxPercentFillCorner = Instance.new("UICorner")
+maxPercentFillCorner.CornerRadius = UDim.new(1, 0)
+maxPercentFillCorner.Parent = maxPercentFill
+
+local mphTextLabel = Instance.new("TextLabel")
+mphTextLabel.Name = "MPHDisplay"
+mphTextLabel.Size = UDim2.new(1, 0, 0.45, 0)
+mphTextLabel.Position = UDim2.new(0, 0, 0.05, 0)
+mphTextLabel.BackgroundTransparency = 1
+mphTextLabel.Text = "0"
+mphTextLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+mphTextLabel.TextSize = 30
+mphTextLabel.Font = Enum.Font.GothamBold
+mphTextLabel.Parent = mphFrame
+
+local mphSubLabel = Instance.new("TextLabel")
+mphSubLabel.Name = "MPHSubDisplay"
+mphSubLabel.Size = UDim2.new(1, 0, 0.2, 0)
+mphSubLabel.Position = UDim2.new(0, 0, 0.5, 0)
+mphSubLabel.BackgroundTransparency = 1
+mphSubLabel.Text = "MPH • SPEED"
+mphSubLabel.TextColor3 = Color3.fromRGB(0, 255, 200)
+mphSubLabel.TextSize = 10
+mphSubLabel.Font = Enum.Font.GothamBold
+mphSubLabel.Parent = mphFrame
+
+makeDraggable(mphFrame)
+
+--------------------------------------------------------------------------------
+-- 2. Main Dashboard UI Frame (Draggable & Resizable)
+--------------------------------------------------------------------------------
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ProVehicleDashboard"
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 1000
+screenGui.Parent = playerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 540, 0, 380)
+mainFrame.Position = UDim2.new(0.5, -270, 0.5, -190)
+mainFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(0, 16)
+uiCorner.Parent = mainFrame
+
+local uiStroke = Instance.new("UIStroke")
+uiStroke.Name = "MainFrameStroke"
+uiStroke.Color = Color3.fromRGB(0, 170, 255)
+uiStroke.Thickness = 2.5
+uiStroke.Parent = mainFrame
+
+local resizeHandle = Instance.new("TextButton")
+resizeHandle.Name = "ResizeHandle"
+resizeHandle.Size = UDim2.new(0, 22, 0, 22)
+resizeHandle.Position = UDim2.new(1, -24, 1, -24)
+resizeHandle.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+resizeHandle.Text = "↘"
+resizeHandle.TextColor3 = Color3.fromRGB(255, 180, 0)
+resizeHandle.TextSize = 14
+resizeHandle.Font = Enum.Font.GothamBold
+resizeHandle.ZIndex = 10
+resizeHandle.Active = true
+resizeHandle.Parent = mainFrame
+
+local resizeCorner = Instance.new("UICorner")
+resizeCorner.CornerRadius = UDim.new(0, 6)
+resizeCorner.Parent = resizeHandle
+applyGlowOutline(resizeHandle)
+
+local minOpenBtn = Instance.new("TextButton")
+minOpenBtn.Name = "OpenButton"
+minOpenBtn.Size = UDim2.new(0, 50, 0, 50)
+minOpenBtn.Position = UDim2.new(0.05, 0, 0.2, 0)
+minOpenBtn.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+minOpenBtn.Text = "⚡"
+minOpenBtn.TextColor3 = Color3.fromRGB(0, 255, 200)
+minOpenBtn.TextSize = 22
+minOpenBtn.Font = Enum.Font.GothamBold
+minOpenBtn.Visible = false
+minOpenBtn.Active = true
+minOpenBtn.Parent = screenGui
+
+local minOpenCorner = Instance.new("UICorner")
+minOpenCorner.CornerRadius = UDim.new(1, 0)
+minOpenCorner.Parent = minOpenBtn
+
+local minOpenStroke = Instance.new("UIStroke")
+minOpenStroke.Color = Color3.fromRGB(0, 170, 255)
+minOpenStroke.Thickness = 2
+minOpenStroke.Parent = minOpenBtn
+
+makeDraggable(mainFrame)
+makeResizable(mainFrame, resizeHandle, Vector2.new(400, 280), Vector2.new(900, 700))
+makeDraggable(minOpenBtn)
+
+--------------------------------------------------------------------------------
+-- Header Bar
+--------------------------------------------------------------------------------
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, -12, 0, 36)
+header.Position = UDim2.new(0, 6, 0, 6)
+header.BackgroundColor3 = Color3.fromRGB(22, 22, 22)
+header.BorderSizePixel = 0
+header.Parent = mainFrame
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 10)
+headerCorner.Parent = header
+applyGlowOutline(header)
+
+local titleText = Instance.new("TextLabel")
+titleText.Size = UDim2.new(0.6, 0, 1, 0)
+titleText.Position = UDim2.new(0, 12, 0, 0)
+titleText.BackgroundTransparency = 1
+titleText.Text = "ULTIMATE VEHICLE SUITE v5.3"
+titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleText.TextSize = 13
+titleText.Font = Enum.Font.GothamBold
+titleText.TextXAlignment = Enum.TextXAlignment.Left
+titleText.Parent = header
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Size = UDim2.new(0, 30, 0, 24)
+minimizeBtn.Position = UDim2.new(1, -65, 0, 6)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+minimizeBtn.Text = "-"
+minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minimizeBtn.TextSize = 18
+minimizeBtn.Font = Enum.Font.GothamBold
+minimizeBtn.Parent = header
+
+local minCorner = Instance.new("UICorner")
+minCorner.CornerRadius = UDim.new(0, 6)
+minCorner.Parent = minimizeBtn
+applyGlowOutline(minimizeBtn)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 30, 0, 24)
+closeBtn.Position = UDim2.new(1, -32, 0, 6)
+closeBtn.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.TextSize = 13
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Parent = header
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 6)
+closeCorner.Parent = closeBtn
+applyGlowOutline(closeBtn)
+
+--------------------------------------------------------------------------------
+-- Side Navigation Bar
+--------------------------------------------------------------------------------
+local sideBar = Instance.new("Frame")
+sideBar.Name = "SideBar"
+sideBar.Size = UDim2.new(0, 140, 1, -54)
+sideBar.Position = UDim2.new(0, 6, 0, 48)
+sideBar.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+sideBar.BorderSizePixel = 0
+sideBar.ClipsDescendants = true
+sideBar.Parent = mainFrame
+
+local sideBarCorner = Instance.new("UICorner")
+sideBarCorner.CornerRadius = UDim.new(0, 10)
+sideBarCorner.Parent = sideBar
+applyGlowOutline(sideBar)
+
+local sideScroll = Instance.new("ScrollingFrame")
+sideScroll.Size = UDim2.new(1, 0, 1, -10)
+sideScroll.Position = UDim2.new(0, 0, 0, 5)
+sideScroll.BackgroundTransparency = 1
+sideScroll.CanvasSize = UDim2.new(0, 0, 0, 330)
+sideScroll.ScrollBarThickness = 3
+sideScroll.Parent = sideBar
+
+local activeTabColor = Color3.fromRGB(0, 170, 255)
+local inactiveTabColor = Color3.fromRGB(30, 30, 30)
+
+local tabs = {}
+local pages = {}
+
+local function createTab(name, posOrder)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.9, 0, 0, 32)
+	btn.Position = UDim2.new(0.05, 0, 0, (posOrder - 1) * 36)
+	btn.BackgroundColor3 = (posOrder == 1) and activeTabColor or inactiveTabColor
+	btn.Text = name
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.Parent = sideScroll
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 6)
+	c.Parent = btn
+
+	applyGlowOutline(btn)
+
+	local page = Instance.new("ScrollingFrame")
+	page.Size = UDim2.new(1, -158, 1, -54)
+	page.Position = UDim2.new(0, 152, 0, 48)
+	page.BackgroundTransparency = 1
+	page.Visible = (posOrder == 1)
+	page.CanvasSize = UDim2.new(0, 0, 0, 400)
+	page.ScrollBarThickness = 3
+	page.Parent = mainFrame
+
+	tabs[posOrder] = btn
+	pages[posOrder] = page
+
+	btn.MouseButton1Click:Connect(function()
+		for idx, tBtn in ipairs(tabs) do
+			tBtn.BackgroundColor3 = inactiveTabColor
+			applyGlowOutline(tBtn)
+			pages[idx].Visible = false
+		end
+		btn.BackgroundColor3 = activeTabColor
+		applyGlowOutline(btn)
+		page.Visible = true
+	end)
+
+	return page
+end
+
+local dashPage = createTab("Dashboard", 1)
+local mphPage = createTab("Direct Speed", 2)
+local tricksPage = createTab("Vehicle Tricks", 3)
+local hacksPage = createTab("🛡️ Vehicle Hacks", 4)
+local teleportsPage = createTab("⚡ Teleports", 5)
+local cameraPage = createTab("Camera / View", 6)
+local worldPage = createTab("World / Gravity", 7)
+local settingsPage = createTab("Settings", 8)
+
+--------------------------------------------------------------------------------
+-- Utility Function: Get Active Root Part
+--------------------------------------------------------------------------------
+local function getActiveAssemblyPart()
+	local character = player.Character
+	if not character then return nil end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if humanoid and humanoid.SeatPart then
+		return humanoid.SeatPart.AssemblyRootPart or humanoid.SeatPart
+	end
+
+	return character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+end
+
+--------------------------------------------------------------------------------
+-- Shared Speed State & Floating Button Builder (0.7 Trans, Resizable, Bar, Black/Rainbow Outline)
+--------------------------------------------------------------------------------
+local isMultiplierOn = false
+local speedMultiplier = 2
+local isPlayerEspOn = false
+
+local isTargetMphOn = false
+local targetMphValue = 100
+local holdAccelMphPerSec = 60
+local isHoldingDirectButton = false
+local activeHoldInput = nil
+local currentHoldMph = 0
+
+local floatingMultGuiState = nil
+local floatingHoldGuiState = nil
+local lockButtons = {}
+
+local function createFloatingActionButton(config)
+	-- config: Name, Position, InitialBg, InitialText, InitialTextColor, BarColor, OnModeToggleOutline
+	local btn = Instance.new("TextButton")
+	btn.Name = config.Name
+	btn.Size = UDim2.new(0, 140, 0, 56)
+	btn.Position = config.Position
+	btn.BackgroundColor3 = config.InitialBg
+	btn.BackgroundTransparency = 0.7
+	btn.BorderSizePixel = 0
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.Active = true
+	btn.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 12)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Name = "FloatingOutline"
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Thickness = 2.5
+	stroke.Color = Color3.fromRGB(0, 0, 0) -- Starts Black ("Black" or "Rainbow")
+	stroke.Parent = btn
+
+	local outlineMode = "Black" -- "Black" or "Rainbow"
+
+	local label = Instance.new("TextLabel")
+	label.Name = "MainLabel"
+	label.Size = UDim2.new(1, -28, 0.62, 0)
+	label.Position = UDim2.new(0, 6, 0, 3)
+	label.BackgroundTransparency = 1
+	label.Text = config.InitialText
+	label.TextColor3 = config.InitialTextColor
+	label.TextScaled = true
+	label.Font = Enum.Font.GothamBold
+	label.Parent = btn
+
+	local modeToggleBtn = Instance.new("TextButton")
+	modeToggleBtn.Name = "OutlineModeBtn"
+	modeToggleBtn.Size = UDim2.new(0, 20, 0, 18)
+	modeToggleBtn.Position = UDim2.new(1, -23, 0, 4)
+	modeToggleBtn.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	modeToggleBtn.BackgroundTransparency = 0.35
+	modeToggleBtn.Text = "B"
+	modeToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	modeToggleBtn.TextSize = 10
+	modeToggleBtn.Font = Enum.Font.GothamBold
+	modeToggleBtn.ZIndex = 6
+	modeToggleBtn.Parent = btn
+
+	local modeCorner = Instance.new("UICorner")
+	modeCorner.CornerRadius = UDim.new(0, 5)
+	modeCorner.Parent = modeToggleBtn
+
+	modeToggleBtn.MouseButton1Click:Connect(function()
+		if outlineMode == "Black" then
+			outlineMode = "Rainbow"
+			modeToggleBtn.Text = "R"
+		else
+			outlineMode = "Black"
+			modeToggleBtn.Text = "B"
+			stroke.Color = Color3.fromRGB(0, 0, 0)
+		end
+	end)
+
+	local barBg = Instance.new("Frame")
+	barBg.Name = "StatusBarBg"
+	barBg.Size = UDim2.new(0.88, 0, 0, 7)
+	barBg.Position = UDim2.new(0.06, 0, 1, -12)
+	barBg.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+	barBg.BackgroundTransparency = 0.4
+	barBg.BorderSizePixel = 0
+	barBg.Parent = btn
+
+	local barBgCorner = Instance.new("UICorner")
+	barBgCorner.CornerRadius = UDim.new(1, 0)
+	barBgCorner.Parent = barBg
+
+	local barFill = Instance.new("Frame")
+	barFill.Name = "StatusBarFill"
+	barFill.Size = UDim2.new(0, 0, 1, 0)
+	barFill.BackgroundColor3 = config.BarColor
+	barFill.BorderSizePixel = 0
+	barFill.Parent = barBg
+
+	local barFillCorner = Instance.new("UICorner")
+	barFillCorner.CornerRadius = UDim.new(1, 0)
+	barFillCorner.Parent = barFill
+
+	local resHandle = Instance.new("TextButton")
+	resHandle.Name = "FloatingResizeHandle"
+	resHandle.Size = UDim2.new(0, 18, 0, 18)
+	resHandle.Position = UDim2.new(1, -18, 1, -18)
+	resHandle.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+	resHandle.BackgroundTransparency = 0.35
+	resHandle.Text = "↘"
+	resHandle.TextColor3 = Color3.fromRGB(255, 255, 255)
+	resHandle.TextSize = 11
+	resHandle.Font = Enum.Font.GothamBold
+	resHandle.ZIndex = 7
+	resHandle.Visible = not isUiLocked
+	resHandle.Parent = btn
+
+	local resCorner = Instance.new("UICorner")
+	resCorner.CornerRadius = UDim.new(0, 5)
+	resCorner.Parent = resHandle
+
+	makeDraggable(btn)
+	makeResizable(btn, resHandle, Vector2.new(95, 46), Vector2.new(320, 160))
+
+	return {
+		Button = btn,
+		Label = label,
+		Stroke = stroke,
+		BarFill = barFill,
+		ResizeHandle = resHandle,
+		GetOutlineMode = function()
+			return outlineMode
+		end,
+	}
+end
+
+local function refreshLockVisuals()
+	resizeHandle.Visible = not isUiLocked
+	if floatingMultGuiState then
+		floatingMultGuiState.ResizeHandle.Visible = not isUiLocked
+	end
+	if floatingHoldGuiState then
+		floatingHoldGuiState.ResizeHandle.Visible = not isUiLocked
+	end
+
+	for _, lockBtn in ipairs(lockButtons) do
+		if isUiLocked then
+			lockBtn.Text = "🔒 UI Lock: LOCKED (No Drag/Resize)"
+			lockBtn.BackgroundColor3 = Color3.fromRGB(200, 130, 20)
+		else
+			lockBtn.Text = "🔓 UI Lock: UNLOCKED (Drag/Resize)"
+			lockBtn.BackgroundColor3 = Color3.fromRGB(45, 110, 180)
+		end
+		applyGlowOutline(lockBtn)
+	end
+end
+
+local function createLockToggleButton(parentPage, position)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.9, 0, 0, 36)
+	btn.Position = position
+	btn.BackgroundColor3 = Color3.fromRGB(45, 110, 180)
+	btn.Text = "🔓 UI Lock: UNLOCKED (Drag/Resize)"
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Parent = parentPage
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = btn
+	applyGlowOutline(btn)
+
+	btn.MouseButton1Click:Connect(function()
+		isUiLocked = not isUiLocked
+		refreshLockVisuals()
+	end)
+
+	table.insert(lockButtons, btn)
+	return btn
+end
+
+local function refreshMultiplierVisuals()
+	if isMultiplierOn then
+		toggleBtn.Text = "Speed Multiplier: ON (" .. speedMultiplier .. "x)"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
+	else
+		toggleBtn.Text = "Speed Multiplier: OFF"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+	end
+	applyGlowOutline(toggleBtn)
+
+	if floatingMultGuiState then
+		if isMultiplierOn then
+			floatingMultGuiState.Button.BackgroundColor3 = Color3.fromRGB(40, 200, 90)
+			floatingMultGuiState.Label.Text = "MULT ON (" .. speedMultiplier .. "x)"
+			floatingMultGuiState.BarFill.Size = UDim2.new(1, 0, 1, 0)
+		else
+			floatingMultGuiState.Button.BackgroundColor3 = Color3.fromRGB(210, 40, 40)
+			floatingMultGuiState.Label.Text = "MULT OFF"
+			floatingMultGuiState.BarFill.Size = UDim2.new(0.15, 0, 1, 0)
+		end
+	end
+end
+
+local function refreshDirectMphVisuals()
+	if isTargetMphOn then
+		directToggleBtn.Text = "Direct MPH Override: ON (" .. targetMphValue .. " MPH)"
+		directToggleBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
+	else
+		directToggleBtn.Text = "Direct MPH Override: OFF"
+		directToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+	end
+	applyGlowOutline(directToggleBtn)
+end
+
+--------------------------------------------------------------------------------
+-- Section 1: Dashboard Page
+--------------------------------------------------------------------------------
+toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0.9, 0, 0, 36)
+toggleBtn.Position = UDim2.new(0.05, 0, 0, 10)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+toggleBtn.Text = "Speed Multiplier: OFF"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 12
+toggleBtn.Parent = dashPage
+
+local multInput = Instance.new("TextBox")
+multInput.Size = UDim2.new(0.9, 0, 0, 36)
+multInput.Position = UDim2.new(0.05, 0, 0, 52)
+multInput.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+multInput.Text = "2"
+multInput.PlaceholderText = "Enter Multiplier (e.g. 2)..."
+multInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+multInput.Font = Enum.Font.Gotham
+multInput.TextSize = 12
+multInput.Parent = dashPage
+
+local submitMultBtn = Instance.new("TextButton")
+submitMultBtn.Size = UDim2.new(0.9, 0, 0, 36)
+submitMultBtn.Position = UDim2.new(0.05, 0, 0, 94)
+submitMultBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 215)
+submitMultBtn.Text = "Set Multiplier"
+submitMultBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+submitMultBtn.Font = Enum.Font.GothamBold
+submitMultBtn.TextSize = 12
+submitMultBtn.Parent = dashPage
+
+local floatMultToggleBtn = Instance.new("TextButton")
+floatMultToggleBtn.Size = UDim2.new(0.9, 0, 0, 36)
+floatMultToggleBtn.Position = UDim2.new(0.05, 0, 0, 136)
+floatMultToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+floatMultToggleBtn.Text = "Floating Speed Button: OFF"
+floatMultToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+floatMultToggleBtn.Font = Enum.Font.GothamBold
+floatMultToggleBtn.TextSize = 12
+floatMultToggleBtn.Parent = dashPage
+
+createLockToggleButton(dashPage, UDim2.new(0.05, 0, 0, 178))
+
+local espToggleBtn = Instance.new("TextButton")
+espToggleBtn.Size = UDim2.new(0.9, 0, 0, 36)
+espToggleBtn.Position = UDim2.new(0.05, 0, 0, 220)
+espToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+espToggleBtn.Text = "👁️ Player ESP & Stats: OFF"
+espToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+espToggleBtn.Font = Enum.Font.GothamBold
+espToggleBtn.TextSize = 12
+espToggleBtn.Parent = dashPage
+
+local stopBtn = Instance.new("TextButton")
+stopBtn.Size = UDim2.new(0.9, 0, 0, 40)
+stopBtn.Position = UDim2.new(0.05, 0, 0, 262)
+stopBtn.BackgroundColor3 = Color3.fromRGB(215, 30, 30)
+stopBtn.Text = "🛑 EMERGENCY STOP"
+stopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+stopBtn.Font = Enum.Font.GothamBold
+stopBtn.TextSize = 13
+stopBtn.Parent = dashPage
+
+for _, el in ipairs({toggleBtn, multInput, submitMultBtn, floatMultToggleBtn, espToggleBtn, stopBtn}) do
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = el
+	applyGlowOutline(el)
+end
+
+floatMultToggleBtn.MouseButton1Click:Connect(function()
+	if floatingMultGuiState then
+		floatingMultGuiState.Button:Destroy()
+		floatingMultGuiState = nil
+		floatMultToggleBtn.Text = "Floating Speed Button: OFF"
+		floatMultToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+		applyGlowOutline(floatMultToggleBtn)
+		return
+	end
+
+	floatMultToggleBtn.Text = "Floating Speed Button: ON"
+	floatMultToggleBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
+	applyGlowOutline(floatMultToggleBtn)
+
+	local state = createFloatingActionButton({
+		Name = "FloatingMultiplierButton",
+		Position = UDim2.new(0.72, 0, 0.52, 0),
+		InitialBg = Color3.fromRGB(210, 40, 40),
+		InitialText = "MULT OFF",
+		InitialTextColor = Color3.fromRGB(255, 255, 255),
+		BarColor = Color3.fromRGB(80, 255, 140),
+	})
+
+	state.Button.MouseButton1Click:Connect(function()
+		isMultiplierOn = not isMultiplierOn
+		if isMultiplierOn then
+			isTargetMphOn = false
+			isHoldingDirectButton = false
+			activeHoldInput = nil
+			refreshDirectMphVisuals()
+		end
+		refreshMultiplierVisuals()
+	end)
+
+	floatingMultGuiState = state
+	refreshMultiplierVisuals()
+end)
+
+--------------------------------------------------------------------------------
+-- Fixed Player ESP System (Transparent Fill, Always-On-Top, Rainbow Smooth)
+--------------------------------------------------------------------------------
+local espFolder = Instance.new("Folder")
+espFolder.Name = "ESP_Container"
+espFolder.Parent = playerGui
+
+local function removeEsp(targetPlayer)
+	local tag = espFolder:FindFirstChild("ESP_" .. targetPlayer.Name)
+	if tag then tag:Destroy() end
+	if targetPlayer.Character then
+		local hl = targetPlayer.Character:FindFirstChild("ESPHighlight")
+		if hl then hl:Destroy() end
+	end
+end
+
+local function createEsp(targetPlayer)
+	if targetPlayer == player then return end
+	local char = targetPlayer.Character
+	if not char then return end
+
+	local adornPart = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+	if not adornPart then return end
+
+	local hl = char:FindFirstChild("ESPHighlight")
+	if not hl then
+		hl = Instance.new("Highlight")
+		hl.Name = "ESPHighlight"
+		hl.FillTransparency = 1
+		hl.OutlineTransparency = 0
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = char
+	end
+
+	local billboard = espFolder:FindFirstChild("ESP_" .. targetPlayer.Name)
+	if not billboard then
+		billboard = Instance.new("BillboardGui")
+		billboard.Name = "ESP_" .. targetPlayer.Name
+		billboard.Adornee = adornPart
+		billboard.Size = UDim2.new(0, 200, 0, 85)
+		billboard.StudsOffset = Vector3.new(0, 4.5, 0)
+		billboard.AlwaysOnTop = true
+		billboard.LightInfluence = 0
+		billboard.MaxDistance = math.huge
+		billboard.Parent = espFolder
+
+		local bgFrame = Instance.new("Frame")
+		bgFrame.Name = "BGFrame"
+		bgFrame.Size = UDim2.new(1, 0, 1, 0)
+		bgFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+		bgFrame.BackgroundTransparency = 0.25
+		bgFrame.Parent = billboard
+
+		local bgCorner = Instance.new("UICorner")
+		bgCorner.CornerRadius = UDim.new(0, 8)
+		bgCorner.Parent = bgFrame
+
+		local borderStroke = Instance.new("UIStroke")
+		borderStroke.Name = "RainbowBorder"
+		borderStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		borderStroke.Thickness = 2.5
+		borderStroke.Parent = bgFrame
+
+		local img = Instance.new("ImageLabel")
+		img.Name = "ProfileImg"
+		img.Size = UDim2.new(0, 40, 0, 40)
+		img.Position = UDim2.new(0, 6, 0, 6)
+		img.BackgroundTransparency = 1
+		img.Parent = bgFrame
+
+		task.spawn(function()
+			local success, thumb = pcall(function()
+				return Players:GetUserThumbnailAsync(targetPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+			end)
+			if success and thumb then
+				img.Image = thumb
+			end
+		end)
+
+		local imgCorner = Instance.new("UICorner")
+		imgCorner.CornerRadius = UDim.new(1, 0)
+		imgCorner.Parent = img
+
+		local dnLabel = Instance.new("TextLabel")
+		dnLabel.Name = "DisplayName"
+		dnLabel.Size = UDim2.new(1, -54, 0, 18)
+		dnLabel.Position = UDim2.new(0, 52, 0, 6)
+		dnLabel.BackgroundTransparency = 1
+		dnLabel.Text = targetPlayer.DisplayName
+		dnLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		dnLabel.Font = Enum.Font.GothamBold
+		dnLabel.TextSize = 12
+		dnLabel.TextXAlignment = Enum.TextXAlignment.Left
+		dnLabel.Parent = bgFrame
+
+		local unLabel = Instance.new("TextLabel")
+		unLabel.Name = "Username"
+		unLabel.Size = UDim2.new(1, -54, 0, 14)
+		unLabel.Position = UDim2.new(0, 52, 0, 22)
+		unLabel.BackgroundTransparency = 1
+		unLabel.Text = "@" .. targetPlayer.Name
+		unLabel.TextColor3 = Color3.fromRGB(170, 170, 170)
+		unLabel.Font = Enum.Font.Gotham
+		unLabel.TextSize = 10
+		unLabel.TextXAlignment = Enum.TextXAlignment.Left
+		unLabel.Parent = bgFrame
+
+		local statsLabel = Instance.new("TextLabel")
+		statsLabel.Name = "StatsLabel"
+		statsLabel.Size = UDim2.new(1, -12, 0, 22)
+		statsLabel.Position = UDim2.new(0, 6, 0, 54)
+		statsLabel.BackgroundTransparency = 1
+		statsLabel.Text = "0 studs • 0 MPH"
+		statsLabel.TextColor3 = Color3.fromRGB(0, 255, 200)
+		statsLabel.Font = Enum.Font.GothamBold
+		statsLabel.TextSize = 11
+		statsLabel.TextXAlignment = Enum.TextXAlignment.Center
+		statsLabel.Parent = bgFrame
+	else
+		billboard.Adornee = adornPart
+	end
+end
+
+espToggleBtn.MouseButton1Click:Connect(function()
+	isPlayerEspOn = not isPlayerEspOn
+	if isPlayerEspOn then
+		espToggleBtn.Text = "👁️ Player ESP & Stats: ON"
+		espToggleBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
+		applyGlowOutline(espToggleBtn)
+	else
+		espToggleBtn.Text = "👁️ Player ESP & Stats: OFF"
+		espToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+		applyGlowOutline(espToggleBtn)
+		for _, p in ipairs(Players:GetPlayers()) do
+			removeEsp(p)
+		end
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Section 2: Direct Speed Page
+--------------------------------------------------------------------------------
+directToggleBtn = Instance.new("TextButton")
+directToggleBtn.Size = UDim2.new(0.9, 0, 0, 36)
+directToggleBtn.Position = UDim2.new(0.05, 0, 0, 10)
+directToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+directToggleBtn.Text = "Direct MPH Override: OFF"
+directToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+directToggleBtn.Font = Enum.Font.GothamBold
+directToggleBtn.TextSize = 12
+directToggleBtn.Parent = mphPage
+
+local targetMphInput = Instance.new("TextBox")
+targetMphInput.Size = UDim2.new(0.9, 0, 0, 36)
+targetMphInput.Position = UDim2.new(0.05, 0, 0, 52)
+targetMphInput.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+targetMphInput.Text = "100"
+targetMphInput.PlaceholderText = "Max Speed in MPH (e.g. 100)..."
+targetMphInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+targetMphInput.Font = Enum.Font.Gotham
+targetMphInput.TextSize = 12
+targetMphInput.Parent = mphPage
+
+local setTargetMphBtn = Instance.new("TextButton")
+setTargetMphBtn.Size = UDim2.new(0.9, 0, 0, 36)
+setTargetMphBtn.Position = UDim2.new(0.05, 0, 0, 94)
+setTargetMphBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 120)
+setTargetMphBtn.Text = "Apply Max MPH"
+setTargetMphBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+setTargetMphBtn.Font = Enum.Font.GothamBold
+setTargetMphBtn.TextSize = 12
+setTargetMphBtn.Parent = mphPage
+
+local accelInput = Instance.new("TextBox")
+accelInput.Size = UDim2.new(0.9, 0, 0, 36)
+accelInput.Position = UDim2.new(0.05, 0, 0, 136)
+accelInput.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+accelInput.Text = "60"
+accelInput.PlaceholderText = "Hold Accelerator (MPH/sec, e.g. 60)..."
+accelInput.TextColor3 = Color3.fromRGB(255, 255, 255)
+accelInput.Font = Enum.Font.Gotham
+accelInput.TextSize = 12
+accelInput.Parent = mphPage
+
+local setAccelBtn = Instance.new("TextButton")
+setAccelBtn.Size = UDim2.new(0.9, 0, 0, 36)
+setAccelBtn.Position = UDim2.new(0.05, 0, 0, 178)
+setAccelBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 215)
+setAccelBtn.Text = "Set Hold Accelerator (60 MPH/s)"
+setAccelBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+setAccelBtn.Font = Enum.Font.GothamBold
+setAccelBtn.TextSize = 12
+setAccelBtn.Parent = mphPage
+
+local floatHoldToggleBtn = Instance.new("TextButton")
+floatHoldToggleBtn.Size = UDim2.new(0.9, 0, 0, 36)
+floatHoldToggleBtn.Position = UDim2.new(0.05, 0, 0, 220)
+floatHoldToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+floatHoldToggleBtn.Text = "Floating HOLD Button: OFF"
+floatHoldToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+floatHoldToggleBtn.Font = Enum.Font.GothamBold
+floatHoldToggleBtn.TextSize = 12
+floatHoldToggleBtn.Parent = mphPage
+
+for _, el in ipairs({directToggleBtn, targetMphInput, setTargetMphBtn, accelInput, setAccelBtn, floatHoldToggleBtn}) do
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = el
+	applyGlowOutline(el)
+end
+
+setAccelBtn.MouseButton1Click:Connect(function()
+	local val = tonumber(accelInput.Text)
+	if val and val > 0 then
+		holdAccelMphPerSec = val
+		setAccelBtn.Text = "Set Hold Accelerator (" .. holdAccelMphPerSec .. " MPH/s)"
+	end
+end)
+
+-- Global InputEnded tracks only the exact input object that began holding the button
+trackConnection(UserInputService.InputEnded:Connect(function(input)
+	if activeHoldInput and input == activeHoldInput then
+		activeHoldInput = nil
+		isHoldingDirectButton = false
+		if floatingHoldGuiState then
+			floatingHoldGuiState.Label.Text = "HOLD"
+		end
+	end
+end))
+
+floatHoldToggleBtn.MouseButton1Click:Connect(function()
+	if floatingHoldGuiState then
+		activeHoldInput = nil
+		isHoldingDirectButton = false
+		floatingHoldGuiState.Button:Destroy()
+		floatingHoldGuiState = nil
+		floatHoldToggleBtn.Text = "Floating HOLD Button: OFF"
+		floatHoldToggleBtn.BackgroundColor3 = Color3.fromRGB(180, 40, 40)
+		applyGlowOutline(floatHoldToggleBtn)
+		return
+	end
+
+	floatHoldToggleBtn.Text = "Floating HOLD Button: ON"
+	floatHoldToggleBtn.BackgroundColor3 = Color3.fromRGB(40, 180, 80)
+	applyGlowOutline(floatHoldToggleBtn)
+
+	local state = createFloatingActionButton({
+		Name = "FloatingHoldMphButton",
+		Position = UDim2.new(0.72, 0, 0.68, 0),
+		InitialBg = Color3.fromRGB(255, 255, 255),
+		InitialText = "HOLD",
+		InitialTextColor = Color3.fromRGB(15, 15, 15),
+		BarColor = Color3.fromRGB(255, 180, 0),
+	})
+
+	trackConnection(state.Button.InputBegan:Connect(function(input)
+		if activeHoldInput then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			isMultiplierOn = false
+			refreshMultiplierVisuals()
+			activeHoldInput = input
+			isHoldingDirectButton = true
+			state.Label.Text = "HOLDING"
+
+			local root = getActiveAssemblyPart()
+			if root then
+				local horizSpeedStuds = Vector3.new(root.AssemblyLinearVelocity.X, 0, root.AssemblyLinearVelocity.Z).Magnitude
+				currentHoldMph = math.clamp(horizSpeedStuds * 0.626, 0, targetMphValue)
+			else
+				currentHoldMph = 0
+			end
+		end
+	end))
+
+	floatingHoldGuiState = state
+end)
+
+--------------------------------------------------------------------------------
+-- Section 3: Vehicle Tricks Page
+--------------------------------------------------------------------------------
+local function createActionButton(name, pos, pageTarget, callback)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.9, 0, 0, 34)
+	btn.Position = pos
+	btn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+	btn.Text = name
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Parent = pageTarget
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 6)
+	c.Parent = btn
+
+	applyGlowOutline(btn)
+	btn.MouseButton1Click:Connect(callback)
+	return btn
+end
+
+createActionButton("🚗 High-Jump Backflip", UDim2.new(0.05, 0, 0, 10), tricksPage, function()
+	local root = getActiveAssemblyPart()
+	if root then
+		root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 120, root.AssemblyLinearVelocity.Z)
+		root.AssemblyAngularVelocity = root.CFrame.RightVector * -35
+	end
+end)
+
+createActionButton("🏎️ High-Jump Frontflip", UDim2.new(0.05, 0, 0, 50), tricksPage, function()
+	local root = getActiveAssemblyPart()
+	if root then
+		root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 120, root.AssemblyLinearVelocity.Z)
+		root.AssemblyAngularVelocity = root.CFrame.RightVector * 35
+	end
+end)
+
+createActionButton("🚀 Super Vertical Jump", UDim2.new(0.05, 0, 0, 90), tricksPage, function()
+	local root = getActiveAssemblyPart()
+	if root then
+		root.AssemblyLinearVelocity = root.AssemblyLinearVelocity + Vector3.new(0, 140, 0)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Section 4: Vehicle Hacks Page
+--------------------------------------------------------------------------------
+local noclipActive = false
+local autoRightActive = false
+
+createActionButton("👻 Vehicle Noclip (Pass Walls)", UDim2.new(0.05, 0, 0, 10), hacksPage, function()
+	noclipActive = not noclipActive
+end)
+
+createActionButton("🔄 Auto-Righting / Anti-Flip", UDim2.new(0.05, 0, 0, 50), hacksPage, function()
+	autoRightActive = not autoRightActive
+	local root = getActiveAssemblyPart()
+	if root then
+		root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
+	end
+end)
+
+createActionButton("💥 Sudden Kinetic Slam", UDim2.new(0.05, 0, 0, 90), hacksPage, function()
+	local root = getActiveAssemblyPart()
+	if root then
+		root.AssemblyLinearVelocity = Vector3.new(0, -200, 0)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Section 5: Teleports Page
+--------------------------------------------------------------------------------
+createActionButton("⏩ Teleport 100 Studs Forward", UDim2.new(0.05, 0, 0, 10), teleportsPage, function()
+	local root = getActiveAssemblyPart()
+	if root then
+		root.CFrame = root.CFrame + (root.CFrame.LookVector * 100)
+	end
+end)
+
+createActionButton("☁️ Sky Jump / Air Spawn", UDim2.new(0.05, 0, 0, 50), teleportsPage, function()
+	local root = getActiveAssemblyPart()
+	if root then
+		root.CFrame = root.CFrame + Vector3.new(0, 150, 0)
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Section 6: Camera / View Page
+--------------------------------------------------------------------------------
+local cam = Workspace.CurrentCamera
+
+local fovBtn = Instance.new("TextButton")
+fovBtn.Size = UDim2.new(0.9, 0, 0, 35)
+fovBtn.Position = UDim2.new(0.05, 0, 0, 10)
+fovBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+fovBtn.Text = "Camera FOV: Normal (70)"
+fovBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+fovBtn.Font = Enum.Font.GothamBold
+fovBtn.TextSize = 12
+fovBtn.Parent = cameraPage
+
+local fovCorner = Instance.new("UICorner")
+fovCorner.CornerRadius = UDim.new(0, 6)
+fovCorner.Parent = fovBtn
+applyGlowOutline(fovBtn)
+
+local fovLevels = {70, 90, 110, 120}
+local fovIdx = 1
+fovBtn.MouseButton1Click:Connect(function()
+	fovIdx = (fovIdx % #fovLevels) + 1
+	cam.FieldOfView = fovLevels[fovIdx]
+	fovBtn.Text = "Camera FOV: " .. fovLevels[fovIdx]
+end)
+
+--------------------------------------------------------------------------------
+-- Section 7: World / Gravity
+--------------------------------------------------------------------------------
+local gravBtn = Instance.new("TextButton")
+gravBtn.Size = UDim2.new(0.9, 0, 0, 35)
+gravBtn.Position = UDim2.new(0.05, 0, 0, 10)
+gravBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+gravBtn.Text = "Gravity: Normal (196.2)"
+gravBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+gravBtn.Font = Enum.Font.GothamBold
+gravBtn.TextSize = 12
+gravBtn.Parent = worldPage
+
+local gravCorner = Instance.new("UICorner")
+gravCorner.CornerRadius = UDim.new(0, 6)
+gravCorner.Parent = gravBtn
+applyGlowOutline(gravBtn)
+
+local gravPresets = {
+	{Name = "Normal (196.2)", Value = 196.2},
+	{Name = "Low Gravity (50)", Value = 50},
+	{Name = "Moon Gravity (25)", Value = 25}
+}
+local gravIdx = 1
+
+gravBtn.MouseButton1Click:Connect(function()
+	gravIdx = (gravIdx % #gravPresets) + 1
+	Workspace.Gravity = gravPresets[gravIdx].Value
+	gravBtn.Text = "Gravity: " .. gravPresets[gravIdx].Name
+end)
+
+--------------------------------------------------------------------------------
+-- Section 8: Settings Page
+--------------------------------------------------------------------------------
+local themeBtn = Instance.new("TextButton")
+themeBtn.Size = UDim2.new(0.9, 0, 0, 35)
+themeBtn.Position = UDim2.new(0.05, 0, 0, 10)
+themeBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+themeBtn.Text = "Accent Theme: Neon Blue"
+themeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+themeBtn.Font = Enum.Font.GothamBold
+themeBtn.TextSize = 12
+themeBtn.Parent = settingsPage
+
+local themeCorner = Instance.new("UICorner")
+themeCorner.CornerRadius = UDim.new(0, 6)
+themeCorner.Parent = themeBtn
+applyGlowOutline(themeBtn)
+
+local themes = {
+	{Name = "Neon Blue", Color = Color3.fromRGB(0, 170, 255)},
+	{Name = "Cyber Pink", Color = Color3.fromRGB(255, 20, 147)},
+	{Name = "Electric Lime", Color = Color3.fromRGB(50, 255, 50)},
+	{Name = "Sunset Orange", Color = Color3.fromRGB(255, 100, 0)},
+	{Name = "Solar Yellow", Color = Color3.fromRGB(255, 220, 0)},
+	{Name = "Deep Crimson", Color = Color3.fromRGB(220, 20, 60)},
+	{Name = "🌈 Rainbow RGB", Color = "Rainbow"}
+}
+local themeIdx = 1
+
+themeBtn.MouseButton1Click:Connect(function()
+	themeIdx = (themeIdx % #themes) + 1
+	local selected = themes[themeIdx]
+
+	if selected.Color == "Rainbow" then
+		isRainbowActive = true
+		themeBtn.Text = "Accent Theme: 🌈 Rainbow RGB"
+	else
+		isRainbowActive = false
+		activeTabColor = selected.Color
+		uiStroke.Color = selected.Color
+		mphStroke.Color = selected.Color
+		fillFrame.BackgroundColor3 = selected.Color
+		mphSubLabel.TextColor3 = selected.Color
+		minOpenStroke.Color = selected.Color
+		themeBtn.Text = "Accent Theme: " .. selected.Name
+
+		for idx, tBtn in ipairs(tabs) do
+			if tBtn.Visible and pages[idx].Visible then
+				tBtn.BackgroundColor3 = activeTabColor
+				applyGlowOutline(tBtn)
+			end
+		end
+	end
+end)
+
+local mphToggleBtn = Instance.new("TextButton")
+mphToggleBtn.Size = UDim2.new(0.9, 0, 0, 35)
+mphToggleBtn.Position = UDim2.new(0.05, 0, 0, 55)
+mphToggleBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+mphToggleBtn.Text = "MPH Speedometer HUD: VISIBLE"
+mphToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+mphToggleBtn.Font = Enum.Font.GothamBold
+mphToggleBtn.TextSize = 12
+mphToggleBtn.Parent = settingsPage
+
+local mphToggleCorner = Instance.new("UICorner")
+mphToggleCorner.CornerRadius = UDim.new(0, 6)
+mphToggleCorner.Parent = mphToggleBtn
+applyGlowOutline(mphToggleBtn)
+
+mphToggleBtn.MouseButton1Click:Connect(function()
+	mphFrame.Visible = not mphFrame.Visible
+	if mphFrame.Visible then
+		mphToggleBtn.Text = "MPH Speedometer HUD: VISIBLE"
+	else
+		mphToggleBtn.Text = "MPH Speedometer HUD: HIDDEN"
+	end
+end)
+
+local transBtn = Instance.new("TextButton")
+transBtn.Size = UDim2.new(0.9, 0, 0, 35)
+transBtn.Position = UDim2.new(0.05, 0, 0, 100)
+transBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+transBtn.Text = "UI Transparency: 0%"
+transBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+transBtn.Font = Enum.Font.Gotham
+transBtn.TextSize = 12
+transBtn.Parent = settingsPage
+
+local transCorner = Instance.new("UICorner")
+transCorner.CornerRadius = UDim.new(0, 6)
+transCorner.Parent = transBtn
+applyGlowOutline(transBtn)
+
+local transSteps = {0, 0.2, 0.4, 0.6, 0.8}
+local transIdx = 1
+transBtn.MouseButton1Click:Connect(function()
+	transIdx = (transIdx % #transSteps) + 1
+	local val = transSteps[transIdx]
+	mainFrame.BackgroundTransparency = val
+	sideBar.BackgroundTransparency = val
+	header.BackgroundTransparency = val
+	transBtn.Text = "UI Transparency: " .. math.floor(val * 100) .. "%"
+end)
+
+createLockToggleButton(settingsPage, UDim2.new(0.05, 0, 0, 145))
+
+--------------------------------------------------------------------------------
+-- Control Event Handlers
+--------------------------------------------------------------------------------
+minimizeBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = false
+	minOpenBtn.Visible = true
+end)
+
+minOpenBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = true
+	minOpenBtn.Visible = false
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	activeHoldInput = nil
+	isHoldingDirectButton = false
+	for _, conn in ipairs(connections) do
+		conn:Disconnect()
+	end
+	table.clear(connections)
+	screenGui:Destroy()
+	mphGui:Destroy()
+	espFolder:Destroy()
+end)
+
+toggleBtn.MouseButton1Click:Connect(function()
+	isMultiplierOn = not isMultiplierOn
+	if isMultiplierOn then
+		isTargetMphOn = false
+		isHoldingDirectButton = false
+		activeHoldInput = nil
+		refreshDirectMphVisuals()
+	end
+	refreshMultiplierVisuals()
+end)
+
+submitMultBtn.MouseButton1Click:Connect(function()
+	local val = tonumber(multInput.Text)
+	if val and val > 0 then
+		speedMultiplier = val
+		refreshMultiplierVisuals()
+	end
+end)
+
+directToggleBtn.MouseButton1Click:Connect(function()
+	isTargetMphOn = not isTargetMphOn
+	if isTargetMphOn then
+		isMultiplierOn = false
+		refreshMultiplierVisuals()
+	else
+		isHoldingDirectButton = false
+		activeHoldInput = nil
+	end
+	refreshDirectMphVisuals()
+end)
+
+setTargetMphBtn.MouseButton1Click:Connect(function()
+	local val = tonumber(targetMphInput.Text)
+	if val and val > 0 then
+		targetMphValue = val
+		refreshDirectMphVisuals()
+	end
+end)
+
+stopBtn.MouseButton1Click:Connect(function()
+	isMultiplierOn = false
+	isTargetMphOn = false
+	isHoldingDirectButton = false
+	activeHoldInput = nil
+	currentHoldMph = 0
+	refreshMultiplierVisuals()
+	refreshDirectMphVisuals()
+
+	local targetPart = getActiveAssemblyPart()
+	if targetPart then
+		targetPart.AssemblyLinearVelocity = Vector3.zero
+		targetPart.AssemblyAngularVelocity = Vector3.zero
+	end
+end)
+
+--------------------------------------------------------------------------------
+-- Main Physics, Speedometer & Smooth Rainbow ESP Loop
+--------------------------------------------------------------------------------
+local hue = 0
+local espHue = 0
+local lastPos = nil
+local lastPlayerPositions = {}
+
+trackConnection(RunService.Heartbeat:Connect(function(deltaTime)
+	if deltaTime <= 0 then return end
+
+	espHue = (espHue + (deltaTime * 0.35)) % 1
+	local currentEspRainbow = Color3.fromHSV(espHue, 1, 1)
+
+	local currentRainbowColor = nil
+	if isRainbowActive then
+		hue = (hue + (deltaTime * 0.25)) % 1
+		currentRainbowColor = Color3.fromHSV(hue, 1, 1)
+		activeTabColor = currentRainbowColor
+		uiStroke.Color = currentRainbowColor
+		mphStroke.Color = currentRainbowColor
+		fillFrame.BackgroundColor3 = currentRainbowColor
+		mphSubLabel.TextColor3 = currentRainbowColor
+		minOpenStroke.Color = currentRainbowColor
+
+		for idx, tBtn in ipairs(tabs) do
+			if pages[idx].Visible then
+				tBtn.BackgroundColor3 = currentRainbowColor
+				applyGlowOutline(tBtn)
+			end
+		end
+	end
+
+	-- Floating button outline updates (Black or Rainbow)
+	if floatingMultGuiState then
+		if floatingMultGuiState.GetOutlineMode() == "Rainbow" then
+			floatingMultGuiState.Stroke.Color = currentRainbowColor or currentEspRainbow
+		else
+			floatingMultGuiState.Stroke.Color = Color3.fromRGB(0, 0, 0)
+		end
+	end
+
+	if floatingHoldGuiState then
+		if floatingHoldGuiState.GetOutlineMode() == "Rainbow" then
+			floatingHoldGuiState.Stroke.Color = currentRainbowColor or currentEspRainbow
+		else
+			floatingHoldGuiState.Stroke.Color = Color3.fromRGB(0, 0, 0)
+		end
+	end
+
+	local targetPart = getActiveAssemblyPart()
+	local mph = 0
+
+	if targetPart then
+		if lastPos then
+			local distMoved = (targetPart.Position - lastPos).Magnitude
+			local studsPerSec = distMoved / deltaTime
+			mph = math.floor(studsPerSec * 0.626)
+		end
+		lastPos = targetPart.Position
+
+		local currentVel = targetPart.AssemblyLinearVelocity
+		local horizontalVel = Vector3.new(currentVel.X, 0, currentVel.Z)
+		local currentStudsPerSec = horizontalVel.Magnitude
+
+		if isMultiplierOn and currentStudsPerSec > 1.5 then
+			local driveDirection = horizontalVel.Unit
+			local boostSpeed = currentStudsPerSec + ((speedMultiplier - 1) * 800 * deltaTime)
+			local targetVel = driveDirection * boostSpeed
+			targetPart.AssemblyLinearVelocity = Vector3.new(targetVel.X, currentVel.Y, targetVel.Z)
+		end
+
+		if isHoldingDirectButton then
+			currentHoldMph = math.min(targetMphValue, currentHoldMph + (holdAccelMphPerSec * deltaTime))
+			local targetStudsPerSec = currentHoldMph / 0.626
+			local moveDir = currentStudsPerSec > 0.5 and horizontalVel.Unit or targetPart.CFrame.LookVector
+			local horizDir = Vector3.new(moveDir.X, 0, moveDir.Z)
+			if horizDir.Magnitude > 0.001 then
+				local targetVel = horizDir.Unit * targetStudsPerSec
+				targetPart.AssemblyLinearVelocity = Vector3.new(targetVel.X, currentVel.Y, targetVel.Z)
+			end
+		elseif isTargetMphOn and currentStudsPerSec > 0.5 then
+			local driveDirection = horizontalVel.Unit
+			local targetStudsPerSec = targetMphValue / 0.626
+			local targetVel = driveDirection * targetStudsPerSec
+			targetPart.AssemblyLinearVelocity = Vector3.new(targetVel.X, currentVel.Y, targetVel.Z)
+		end
+
+		if noclipActive then
+			for _, part in ipairs(targetPart.Parent:GetDescendants()) do
+				if part:IsA("BasePart") then
+					part.CanCollide = false
+				end
+			end
+		end
+
+		if autoRightActive then
+			targetPart.CFrame = CFrame.new(targetPart.Position) * CFrame.Angles(0, math.rad(targetPart.Orientation.Y), 0)
+		end
+	else
+		lastPos = nil
+	end
+
+	mphTextLabel.Text = tostring(mph)
+	local speedRatio = math.clamp(mph / 250, 0, 1)
+	fillFrame.Size = UDim2.new(speedRatio, 0, 1, 0)
+
+	local maxRatio = targetMphValue > 0 and math.clamp(mph / targetMphValue, 0, 1) or 0
+	maxPercentFill.Size = UDim2.new(maxRatio, 0, 1, 0)
+
+	if floatingHoldGuiState then
+		local holdRatio = targetMphValue > 0 and math.clamp(currentHoldMph / targetMphValue, 0, 1) or 0
+		floatingHoldGuiState.BarFill.Size = UDim2.new(holdRatio, 0, 1, 0)
+	end
+
+	if isPlayerEspOn then
+		local localRoot = getActiveAssemblyPart()
+
+		for _, otherPlayer in ipairs(Players:GetPlayers()) do
+			if otherPlayer ~= player then
+				local oChar = otherPlayer.Character
+				if oChar then
+					createEsp(otherPlayer)
+
+					local hl = oChar:FindFirstChild("ESPHighlight")
+					if hl then
+						hl.OutlineColor = currentEspRainbow
+					end
+
+					local tag = espFolder:FindFirstChild("ESP_" .. otherPlayer.Name)
+					if tag and tag:FindFirstChild("BGFrame") then
+						local stroke = tag.BGFrame:FindFirstChild("RainbowBorder")
+						if stroke then
+							stroke.Color = currentEspRainbow
+						end
+					end
+
+					local oRoot = oChar:FindFirstChild("HumanoidRootPart") or oChar.PrimaryPart
+					local hum = oChar:FindFirstChildOfClass("Humanoid")
+					if hum and hum.SeatPart then
+						oRoot = hum.SeatPart.AssemblyRootPart or hum.SeatPart
+					end
+
+					if oRoot then
+						local dist = 0
+						if localRoot then
+							dist = math.floor((localRoot.Position - oRoot.Position).Magnitude)
+						end
+
+						local pMph = 0
+						local prevPos = lastPlayerPositions[otherPlayer.UserId]
+						if prevPos then
+							local pDist = (oRoot.Position - prevPos).Magnitude
+							pMph = math.floor((pDist / deltaTime) * 0.626)
+						end
+						lastPlayerPositions[otherPlayer.UserId] = oRoot.Position
+
+						if tag and tag:FindFirstChild("BGFrame") then
+							local statsLabel = tag.BGFrame:FindFirstChild("StatsLabel")
+							if statsLabel then
+								statsLabel.Text = dist .. " studs • " .. pMph .. " MPH"
+							end
+						end
+					end
+				else
+					removeEsp(otherPlayer)
+				end
+			end
+		end
+	end
+end))
